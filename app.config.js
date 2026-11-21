@@ -6,6 +6,36 @@
 
 module.exports = ({ config }) => ({
   ...config,
+  ios: {
+    ...config.ios,
+    bundleIdentifier: 'com.bepel.manifestdaily',
+  },
+  android: {
+    ...config.android,
+    package: 'com.bepel.manifestdaily',
+  },
+  plugins: [
+    ...(config.plugins || []),
+    [
+      'react-native-fbsdk-next',
+      {
+        appID: '1891355812218271',
+        clientToken: '894d63b9cc4d5a40236eb4c357d66866',
+        displayName: 'ManifestDaily',
+        scheme: 'fb1891355812218271',
+        advertiserIDCollectionEnabled: true,
+        autoLogAppEventsEnabled: true,
+        isAutoInitEnabled: true,
+      },
+    ],
+    [
+      'expo-tracking-transparency',
+      {
+        userTrackingPermission:
+          'This identifier will be used to deliver personalized and relevant ads to you.',
+      },
+    ],
+  ],
   extra: {
     ...config.extra,
     revenueCat: {

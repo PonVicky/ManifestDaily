@@ -22,6 +22,8 @@ import { initRevenueCat, checkPremiumStatus } from '../src/lib/revenueCat';
 import { registerDailyReminderTask, maybeRescheduleOnForeground, scheduleStreakReminder } from '../lib/reminderScheduler';
 import { AnalyticsProvider } from '../lib/analytics';
 import StreakBanner from '../components/ui/StreakBanner';
+import { requestTrackingPermissionsAsync } from 'expo-tracking-transparency';
+import { Settings } from 'react-native-fbsdk-next';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -119,6 +121,20 @@ function NavigationGuard({ hydrated }: { hydrated: boolean }) {
 export default function RootLayout() {
   const { theme, darkMode } = useTheme();
   const hydrated = useStoreHydrated();
+
+  useEffect(() => {
+    const initTracking = async () => {
+      try {
+        if (Platform.OS === 'ios') {
+          const { status } = await requestTrackingPermissionsAsync();
+          await Settings.setAdvertiserTrackingEnabled(status === 'granted');
+        }
+        Settings.initializeSDK();
+      } catch {}
+    };
+
+    initTracking();
+  }, []);
 
   const [fontsLoaded, fontError] = useFonts({
     DMSans_300Light,
