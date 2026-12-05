@@ -12,6 +12,8 @@ export default function OnboardingLayout() {
         animation: 'slide_from_right',
         animationDuration: 300,
       }}
-    />
+    >
+      <Stack.Screen name="paywall" options={{ gestureEnabled: false }} />
+    </Stack>
   );
 }

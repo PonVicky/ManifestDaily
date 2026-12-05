@@ -1,9 +1,26 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Alert, ActivityIndicator, ImageBackground, Linking, Platform, StyleSheet, Text, TouchableOpacity, View, ScrollView } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  BackHandler,
+  ImageBackground,
+  Linking,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { PurchasesOffering, PurchasesPackage } from 'react-native-purchases';
+import {
+  PACKAGE_TYPE,
+  PERIOD_UNIT,
+  type PurchasesOffering,
+  type PurchasesPackage,
+} from 'react-native-purchases';
 import { useAppStore } from '../../store/useAppStore';
 import { useTheme } from '../../hooks/useTheme';
 import { spacing, radius, fontSize } from '../../constants/tokens';
@@ -31,10 +48,37 @@ const PACKAGE_TYPE_MAP: Record<string, string> = {
   lifetime: 'com.bepel.manifestdaily.lifetime',
 };
 
+const RC_PACKAGE_TYPE_MAP: Record<string, PACKAGE_TYPE> = {
+  weekly: PACKAGE_TYPE.WEEKLY,
+  monthly: PACKAGE_TYPE.MONTHLY,
+  annual: PACKAGE_TYPE.ANNUAL,
+  lifetime: PACKAGE_TYPE.LIFETIME,
+};
+
+/**
+ * Derives free-trial days on Android from Google Play's default subscription
+ * option. Returns null when there is no default option or free phase
+ * (including when the user is ineligible for the trial offer).
+ */
+function androidTrialDaysForPackage(pkg: PurchasesPackage | null): number | null {
+  const period = pkg?.product.defaultOption?.freePhase?.billingPeriod;
+  if (!period || period.value <= 0) return null;
+  switch (period.unit) {
+    case PERIOD_UNIT.DAY:
+      return period.value;
+    case PERIOD_UNIT.WEEK:
+      return period.value * 7;
+    case PERIOD_UNIT.MONTH:
+      return period.value * 30;
+    case PERIOD_UNIT.YEAR:
+      return period.value * 365;
+    default:
+      return null;
+  }
+}
+
 export default function PaywallScreen() {
   const router = useRouter();
-  // Set by presentPaywall/PaywallRedirect (lib/featureAccess.ts) when a free
-  // Android user tapped a gated feature. Never set on iOS.
   const { context } = useLocalSearchParams<{ context?: string }>();
   const isFeatureGate = context === 'feature';
   const { theme } = useTheme();
@@ -45,9 +89,18 @@ export default function PaywallScreen() {
 
   const [selectedPlan, setSelectedPlan] = useState<string>('annual');
   const [offerings, setOfferings] = useState<PurchasesOffering | null>(null);
+  const [offeringsLoading, setOfferingsLoading] = useState(true);
+  const [offeringsError, setOfferingsError] = useState(false);
   const [purchasing, setPurchasing] = useState(false);
   // productId -> already used trial (ineligible). iOS only; empty/false elsewhere.
   const [ineligibleByProductId, setIneligibleByProductId] = useState<Record<string, boolean>>({});
+
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // The listener effect below is mount-only; read the live selected plan through
   // a ref so a late entitlement confirmation tags analytics with the current
@@ -55,13 +108,29 @@ export default function PaywallScreen() {
   const selectedPlanRef = useRef(selectedPlan);
   selectedPlanRef.current = selectedPlan;
 
+  const loadOfferings = useCallback(async () => {
+    setOfferingsLoading(true);
+    setOfferingsError(false);
+    const result = await getOfferings();
+    if (!isMountedRef.current) return;
+    if (result && result.availablePackages.length > 0) {
+      setOfferings(result);
+    } else {
+      setOfferings(null);
+      setOfferingsError(true);
+    }
+    setOfferingsLoading(false);
+  }, []);
+
   useEffect(() => {
-    getOfferings().then(setOfferings);
+    loadOfferings();
 
     // Trial eligibility for the two trial-bearing plans (iOS only — see
     // getTrialEligibility). Drives whether trial copy is shown per selected plan.
     getTrialEligibility([PACKAGE_TYPE_MAP.weekly, PACKAGE_TYPE_MAP.annual]).then(
-      setIneligibleByProductId,
+      (res) => {
+        if (isMountedRef.current) setIneligibleByProductId(res);
+      },
     );
 
     const wasOnboarded = useAppStore.getState().hasOnboarded;
@@ -76,26 +145,23 @@ export default function PaywallScreen() {
       useAppStore.getState().completeOnboarding();
     }
 
-    // Trigger inference: an Android feature-gate visit carries the `context`
-    // param; otherwise, if onboarding was already complete this is a returning
-    // non-premium user being hard-gated at launch (iOS), else it's the paywall
-    // step inside the onboarding flow. (Event values kept for analytics continuity.)
+    // Trigger inference: if onboarding was already complete this is a returning
+    // non-premium user being hard-gated at launch, else it's the paywall step
+    // inside the onboarding flow. (Event values kept for analytics continuity.)
     trackEvent('paywall_viewed', {
       trigger: isFeatureGate ? 'feature_gate' : wasOnboarded ? 'soft' : 'post_onboarding',
     });
-  }, []);
+  }, [loadOfferings]);
 
-  // Android soft paywall: this screen must always be leavable. A feature-gate
-  // visit was pushed, so pop back to where the user was; a post-onboarding or
-  // deep-link visit has nothing sensible behind it, so land on the tabs. On
-  // iOS no close button is rendered and the hard paywall stays inescapable.
-  const handleClose = () => {
-    if (isFeatureGate && router.canGoBack()) {
-      router.back();
-    } else {
-      router.replace('/(tabs)/');
-    }
-  };
+  // Hard paywall on Android: block hardware back so users cannot leave without
+  // subscribing or restoring.
+  useFocusEffect(
+    useCallback(() => {
+      if (Platform.OS !== 'android') return undefined;
+      const subscription = BackHandler.addEventListener('hardwareBackPress', () => true);
+      return () => subscription.remove();
+    }, []),
+  );
 
   // Catch entitlements that activate asynchronously while the user sits on the
   // paywall — e.g. a UPI Autopay mandate or Ask-to-Buy approval that confirms
@@ -115,23 +181,41 @@ export default function PaywallScreen() {
 
   const findPackage = (planId: string): PurchasesPackage | null => {
     if (!offerings) return null;
+    const packages = offerings.availablePackages;
     const productId = PACKAGE_TYPE_MAP[planId];
+    const packageType = RC_PACKAGE_TYPE_MAP[planId];
     return (
-      offerings.availablePackages.find(
-        (p) => p.product.identifier === productId || p.identifier === productId,
-      ) ?? null
+      packages.find((p) => p.identifier === productId) ??
+      packages.find((p) => p.product.identifier === productId) ??
+      packages.find((p) => p.product.identifier.startsWith(`${productId}:`)) ??
+      packages.find((p) => p.packageType === packageType) ??
+      null
     );
   };
 
   // Trial state for the currently selected plan, driving all trial UI/copy.
-  // `selectedTrialDays` is the plan's trial length (null for non-trial plans).
-  // A user is ineligible only on iOS (Android eligibility is always "unknown",
-  // so we keep showing the trial there). `showTrial` gates banner/CTA/footnote.
+  // On iOS, `selectedTrialDays` comes from PAYWALL_PLANS and `isIneligible`
+  // suppresses trial copy when CheckTrialEligibility says the user already used
+  // it. On Android, `selectedTrialDays` is derived per package from Google Play's
+  // `defaultOption?.freePhase` (null if unavailable or ineligible).
   const selectedProductId = PACKAGE_TYPE_MAP[selectedPlan];
-  const selectedTrialDays = trialDaysForPlan(selectedPlan);
-  const selectedPriceLabel = PAYWALL_PLANS.find((p) => p.id === selectedPlan)?.price ?? '';
+  const selectedPlanMeta = PAYWALL_PLANS.find((p) => p.id === selectedPlan);
+  const selectedPackage = findPackage(selectedPlan);
+  const selectedTrialDays =
+    Platform.OS === 'android'
+      ? androidTrialDaysForPackage(selectedPackage)
+      : trialDaysForPlan(selectedPlan);
+  const selectedPriceString = selectedPackage?.product.priceString ?? '';
+  const selectedPeriod = selectedPlanMeta?.period ?? '';
+  const selectedPriceLabel = selectedPriceString
+    ? selectedPeriod.startsWith('/')
+      ? `${selectedPriceString}${selectedPeriod}`
+      : `${selectedPriceString} ${selectedPeriod}`
+    : '';
   const isIneligible = Platform.OS === 'ios' && !!ineligibleByProductId[selectedProductId];
-  const showTrial = selectedTrialDays !== null && !isIneligible;
+  const hasSelectedPackage = !offeringsLoading && !offeringsError && selectedPackage !== null;
+  const showTrial = hasSelectedPackage && selectedTrialDays !== null && !isIneligible;
+  const ctaDisabled = purchasing || offeringsLoading || !selectedPackage;
 
   const showPurchaseError = () =>
     Alert.alert('Purchase Failed', 'Something went wrong. Please try again.', [{ text: 'OK' }]);
@@ -268,91 +352,115 @@ export default function PaywallScreen() {
         <View style={styles.bottomSection}>
           {/* Plan selector + trial note */}
           <View style={styles.plansSection}>
-            {showTrial && (
-              <View style={[styles.trialBanner, { backgroundColor: theme.accentTint, borderColor: theme.goldSoft }]}>
-                <Text style={[styles.trialBannerText, { color: theme.text, fontFamily: 'DMSans_500Medium' }]}>
-                  🌟 {selectedTrialDays}-day free trial — cancel anytime
+            {offeringsLoading ? (
+              <View style={[styles.offeringsStateCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <ActivityIndicator color={theme.gold} />
+                <Text style={[styles.offeringsStateText, { color: theme.text2, fontFamily: 'DMSans_400Regular' }]}>
+                  Loading plans…
                 </Text>
               </View>
-            )}
-            <View style={styles.planRow}>
-              {PAYWALL_PLANS.map((plan) => {
-                const isSelected = selectedPlan === plan.id;
-                const price = plan.price.split('/')[0].split(' ')[0];
-                const period = plan.price.includes('/')
-                  ? `/${plan.price.split('/')[1]}`
-                  : plan.price.split(' ').slice(1).join(' ');
-                const rcPackage = findPackage(plan.id);
-                const displayPrice = rcPackage?.product.priceString ?? price;
-                return (
-                  <TouchableOpacity
-                    key={plan.id}
-                    style={[
-                      styles.planPill,
-                      {
-                        backgroundColor: isSelected ? theme.sel : theme.card,
-                        borderColor: isSelected ? theme.gold : theme.border,
-                        flex: 1,
-                      },
-                    ]}
-                    onPress={() => setSelectedPlan(plan.id)}
-                    activeOpacity={0.8}
-                    disabled={purchasing}
-                  >
-                    {plan.badge ? (
-                      <View style={[styles.badge, { backgroundColor: theme.orange }]}>
+            ) : offeringsError || !offerings ? (
+              <View style={[styles.offeringsStateCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <Text style={[styles.offeringsStateText, { color: theme.text, fontFamily: 'DMSans_500Medium' }]}>
+                  Unable to load plans right now.
+                </Text>
+                <TouchableOpacity
+                  onPress={loadOfferings}
+                  style={[styles.retryBtn, { backgroundColor: theme.gold }]}
+                  activeOpacity={0.85}
+                >
+                  <Text style={[styles.retryBtnText, { color: theme.onAccent, fontFamily: 'DMSans_500Medium' }]}>
+                    Retry
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <>
+                {showTrial && (
+                  <View style={[styles.trialBanner, { backgroundColor: theme.accentTint, borderColor: theme.goldSoft }]}>
+                    <Text style={[styles.trialBannerText, { color: theme.text, fontFamily: 'DMSans_500Medium' }]}>
+                      🌟 {selectedTrialDays}-day free trial — cancel anytime
+                    </Text>
+                  </View>
+                )}
+                <View style={styles.planRow}>
+                  {PAYWALL_PLANS.map((plan) => {
+                    const isSelected = selectedPlan === plan.id;
+                    const rcPackage = findPackage(plan.id);
+                    const displayPrice = rcPackage?.product.priceString ?? '—';
+                    return (
+                      <TouchableOpacity
+                        key={plan.id}
+                        style={[
+                          styles.planPill,
+                          {
+                            backgroundColor: isSelected ? theme.sel : theme.card,
+                            borderColor: isSelected ? theme.gold : theme.border,
+                            flex: 1,
+                          },
+                        ]}
+                        onPress={() => setSelectedPlan(plan.id)}
+                        activeOpacity={0.8}
+                        disabled={purchasing}
+                      >
+                        {plan.badge ? (
+                          <View style={[styles.badge, { backgroundColor: theme.orange }]}>
+                            <Text
+                              style={[
+                                styles.badgeText,
+                                { color: theme.onAccent, fontFamily: 'DMSans_500Medium' },
+                              ]}
+                            >
+                              {plan.badge}
+                            </Text>
+                          </View>
+                        ) : (
+                          <View style={[styles.badge, { backgroundColor: theme.border, paddingVertical: 2 }]} />
+                        )}
                         <Text
                           style={[
-                            styles.badgeText,
-                            { color: theme.onAccent, fontFamily: 'DMSans_500Medium' },
+                            styles.planLabel,
+                            {
+                              color: isSelected ? theme.text : theme.text2,
+                              fontFamily: 'DMSans_500Medium',
+                            },
                           ]}
                         >
-                          {plan.badge}
+                          {plan.label}
                         </Text>
-                      </View>
-                    ) : (
-                      <View style={[styles.badge, { backgroundColor: theme.border, paddingVertical: 2 }]} />
-                    )}
-                    <Text
-                      style={[
-                        styles.planLabel,
-                        {
-                          color: isSelected ? theme.text : theme.text2,
-                          fontFamily: 'DMSans_500Medium',
-                        },
-                      ]}
-                    >
-                      {plan.label}
-                    </Text>
-                    <Text
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      style={[
-                        styles.planPrice,
-                        {
-                          color: isSelected ? theme.orange : theme.text,
-                          fontFamily: 'DMSerifDisplay_400Regular',
-                        },
-                      ]}
-                    >
-                      {displayPrice}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.planNote,
-                        { color: theme.text2, fontFamily: 'DMSans_400Regular' },
-                      ]}
-                    >
-                      {period}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
+                        <Text
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          style={[
+                            styles.planPrice,
+                            {
+                              color: isSelected ? theme.orange : theme.text,
+                              fontFamily: 'DMSerifDisplay_400Regular',
+                            },
+                          ]}
+                        >
+                          {displayPrice}
+                        </Text>
+                        <Text
+                          style={[
+                            styles.planNote,
+                            { color: theme.text2, fontFamily: 'DMSans_400Regular' },
+                          ]}
+                        >
+                          {plan.period}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </>
+            )}
           </View>
 
           <Text style={[styles.disclosure, { color: theme.text2, fontFamily: 'DMSans_400Regular' }]}>
-            Subscription automatically renews unless cancelled at least 24 hours before the end of the current period. Manage or cancel anytime in your iPhone Settings → Apple ID → Subscriptions.
+            {Platform.OS === 'ios'
+              ? 'Subscription automatically renews unless cancelled at least 24 hours before the end of the current period. Manage or cancel anytime in your iPhone Settings → Apple ID → Subscriptions.'
+              : 'Subscription automatically renews unless cancelled at least 24 hours before the end of the current period. Manage or cancel anytime in Google Play → Payments & subscriptions → Subscriptions.'}
           </Text>
 
           <View style={styles.ctaWrap}>
@@ -360,7 +468,7 @@ export default function PaywallScreen() {
               label={showTrial ? `Start ${selectedTrialDays}-day free trial` : 'Subscribe now'}
               onPress={handleStart}
               variant="primary"
-              disabled={purchasing}
+              disabled={ctaDisabled}
             />
             {purchasing && (
               <View style={styles.ctaSpinner}>
@@ -369,11 +477,13 @@ export default function PaywallScreen() {
             )}
           </View>
 
-          <Text style={[styles.trialNote, { color: theme.text, fontFamily: 'DMSans_400Regular' }]}>
-            {showTrial
-              ? `Free for ${selectedTrialDays} days, then ${selectedPriceLabel} · Cancel anytime`
-              : `${selectedPriceLabel} · Cancel anytime`}
-          </Text>
+          {selectedPriceLabel !== '' && (
+            <Text style={[styles.trialNote, { color: theme.text, fontFamily: 'DMSans_400Regular' }]}>
+              {showTrial
+                ? `Free for ${selectedTrialDays} days, then ${selectedPriceLabel} · Cancel anytime`
+                : `${selectedPriceLabel} · Cancel anytime`}
+            </Text>
+          )}
 
           {/* Footer links */}
           <View style={styles.footerLinks}>
@@ -398,40 +508,12 @@ export default function PaywallScreen() {
           </View>
         </View>
       </ScrollView>
-
-      {/* Android-only escape hatch (freemium soft paywall). Rendered after the
-          ScrollView so it always draws and hit-tests above it; iOS renders no
-          close affordance and stays a hard paywall. */}
-      {Platform.OS === 'android' && (
-        <TouchableOpacity
-          onPress={handleClose}
-          style={[
-            styles.closeBtn,
-            { top: insets.top + 12, backgroundColor: theme.card, borderColor: theme.border },
-          ]}
-          activeOpacity={0.75}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-        >
-          <Icon name="close" size={16} color={theme.text2} strokeWidth={2} />
-        </TouchableOpacity>
-      )}
     </ImageBackground>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  closeBtn: {
-    position: 'absolute',
-    right: 20,
-    zIndex: 10,
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   topGradient: {
     position: 'absolute',
     top: 0,
@@ -506,6 +588,29 @@ const styles = StyleSheet.create({
     gap: spacing.md,
     alignItems: 'center',
     marginTop: -spacing['2xl'],
+  },
+  offeringsStateCard: {
+    width: '100%',
+    borderRadius: radius['2xl'],
+    borderWidth: 1,
+    paddingVertical: spacing.lg,
+    paddingHorizontal: spacing.xl,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.md,
+    minHeight: 86,
+  },
+  offeringsStateText: {
+    fontSize: fontSize.sm,
+    textAlign: 'center',
+  },
+  retryBtn: {
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.xl,
+    borderRadius: radius['3xl'],
+  },
+  retryBtnText: {
+    fontSize: fontSize.sm,
   },
   planRow: {
     flexDirection: 'row',

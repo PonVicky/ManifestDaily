@@ -158,10 +158,7 @@ export default function PlanScreen() {
             label="See my full plan"
             onPress={() => {
               trackEvent('onboarding_step_completed', { step: 11 });
-              // Android with the paywall hidden: go straight to the "all set"
-              // screen, as a user who just purchased would. Its Enter button
-              // completes onboarding.
-              router.push(isPaywallHidden() ? '/(onboarding)/allset' : '/(onboarding)/paywall');
+              router.replace(isPaywallHidden() ? '/(onboarding)/allset' : '/(onboarding)/paywall');
             }}
             variant="primary"
             disabled={!isLoaded}

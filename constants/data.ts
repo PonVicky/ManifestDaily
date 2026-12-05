@@ -611,38 +611,38 @@ export const PAYWALL_PLANS = [
   {
     id: 'weekly',
     label: 'Weekly',
-    price: '$2.99/week',
+    period: '/week',
     note: '3-day free trial',
     badge: null,
   },
   {
     id: 'annual',
     label: 'Annual',
-    price: '$39.99/year',
-    note: '7-day free trial · $3.33/mo',
+    period: '/year',
+    note: '7-day free trial',
     badge: 'Most Popular',
   },
   {
     id: 'monthly',
     label: 'Monthly',
-    price: '$7.99/month',
+    period: '/month',
     note: 'Billed monthly',
     badge: null,
   },
   {
     id: 'lifetime',
     label: 'Lifetime',
-    price: '$99.99 once',
+    period: 'once',
     note: 'Pay once, yours forever',
     badge: null,
   },
 ] as const;
 
-// Single source of truth for a plan's free-trial length: parsed from the plan's
-// `note` copy above (e.g. "3-day free trial", "7-day free trial · $3.33/mo").
+// Single source of truth for iOS free-trial length: parsed from the plan's
+// `note` copy above (e.g. "3-day free trial", "7-day free trial").
 // Returns the day count for trial-bearing plans, or null for plans with no
-// trial (monthly, lifetime). Keep trial lengths defined only in PAYWALL_PLANS so
-// UI copy never drifts from a second hardcoded source.
+// trial (monthly, lifetime). Android derives trial lengths dynamically from
+// RevenueCat `defaultOption?.freePhase` on the paywall.
 export function trialDaysForPlan(planId: string): number | null {
   const note = PAYWALL_PLANS.find((p) => p.id === planId)?.note ?? '';
   const match = note.match(/(\d+)-day free trial/);
