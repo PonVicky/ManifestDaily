@@ -15,6 +15,7 @@ import { spacing, fontSize } from '../../constants/tokens';
 import Button from '../../components/shared/Button';
 import ProgressDots from '../../components/ui/ProgressDots';
 import { trackEvent } from '../../lib/analytics';
+import { requestTrackingIfNeeded } from '../../src/utils/attPrompt';
 
 const TOTAL_STEPS = 13;
 
@@ -31,6 +32,7 @@ export default function AllSetScreen() {
   useEffect(() => {
     opacity.value = withDelay(200, withTiming(1, { duration: 600 }));
     translateY.value = withDelay(200, withTiming(0, { duration: 600 }));
+    void requestTrackingIfNeeded();
   }, []);
 
   const contentStyle = useAnimatedStyle(() => ({

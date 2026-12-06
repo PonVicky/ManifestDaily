@@ -60,7 +60,18 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "lint": "expo lint"
+    "lint": "expo lint",
+    "build:prod": "eas build --profile production --platform all",
+    "build:prod:ios": "eas build --profile production --platform ios",
+    "build:prod:android": "eas build --profile production --platform android",
+    "build:dev": "eas build --profile development --platform all",
+    "build:dev:ios": "eas build --profile development --platform ios",
+    "build:dev:android": "eas build --profile development --platform android",
+
+    "build:prod:ios:submit": "eas build --profile production --platform ios --auto-submit",
+    "build:prod:android:submit": "eas build --profile production --platform android --auto-submit",
+    "build:prod:submit": "eas build --profile production --platform all --auto-submit"
+
   },
   "private": true
 }
