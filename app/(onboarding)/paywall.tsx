@@ -96,6 +96,7 @@ export default function PaywallScreen() {
   const [ineligibleByProductId, setIneligibleByProductId] = useState<Record<string, boolean>>({});
 
   const isMountedRef = useRef(true);
+  const didTrackViewRef = useRef(false);
   useEffect(() => {
     return () => {
       isMountedRef.current = false;
@@ -148,9 +149,13 @@ export default function PaywallScreen() {
     // Trigger inference: if onboarding was already complete this is a returning
     // non-premium user being hard-gated at launch, else it's the paywall step
     // inside the onboarding flow. (Event values kept for analytics continuity.)
-    trackEvent('paywall_viewed', {
-      trigger: isFeatureGate ? 'feature_gate' : wasOnboarded ? 'soft' : 'post_onboarding',
-    });
+    if (!didTrackViewRef.current) {
+      didTrackViewRef.current = true;
+      trackEvent('paywall_viewed', {
+        trigger: isFeatureGate ? 'feature_gate' : wasOnboarded ? 'soft' : 'post_onboarding',
+        platform: Platform.OS,
+      });
+    }
   }, [loadOfferings]);
 
   // Hard paywall on Android: block hardware back so users cannot leave without

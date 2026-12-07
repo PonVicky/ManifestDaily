@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ImageBackground, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -22,8 +22,10 @@ import Icon, { IconName } from '../../components/ui/Icon';
 import ProgressDots from '../../components/ui/ProgressDots';
 import { trackEvent } from '../../lib/analytics';
 import { isPaywallHidden } from '../../constants/config';
+import { requestTrackingIfNeeded } from '../../src/utils/attPrompt';
 
 const TOTAL_STEPS = 13;
+const ATT_PROMPT_TIMEOUT_MS = 15_000;
 
 function goalLabel(id?: string): string {
   return GOALS.find((g) => g.id === id)?.label ?? 'Confidence';
@@ -55,7 +57,41 @@ export default function PlanScreen() {
 
   const [trackW, setTrackW] = useState(0);
   const [isLoaded, setIsLoaded] = useState(false);
+  const [isContinuing, setIsContinuing] = useState(false);
+  const isMountedRef = useRef(true);
+  const isContinuingRef = useRef(false);
   const progress = useSharedValue(0);
+
+  useEffect(() => {
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const handleContinue = async () => {
+    if (isContinuingRef.current) return;
+    isContinuingRef.current = true;
+    setIsContinuing(true);
+
+    trackEvent('onboarding_step_completed', { step: 11 });
+
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeoutPromise = new Promise<void>((resolve) => {
+        timeoutId = setTimeout(resolve, ATT_PROMPT_TIMEOUT_MS);
+      });
+      await Promise.race([requestTrackingIfNeeded(), timeoutPromise]);
+    } catch {
+      // Never block navigation to the paywall if ATT throws.
+    } finally {
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+      }
+      if (isMountedRef.current) {
+        router.replace(isPaywallHidden() ? '/(onboarding)/allset' : '/(onboarding)/paywall');
+      }
+    }
+  };
 
   const handleLoadComplete = () => {
     setIsLoaded(true);
@@ -156,12 +192,9 @@ export default function PlanScreen() {
         <View style={styles.footer}>
           <Button
             label="See my full plan"
-            onPress={() => {
-              trackEvent('onboarding_step_completed', { step: 11 });
-              router.replace(isPaywallHidden() ? '/(onboarding)/allset' : '/(onboarding)/paywall');
-            }}
+            onPress={handleContinue}
             variant="primary"
-            disabled={!isLoaded}
+            disabled={!isLoaded || isContinuing}
           />
         </View>
       </View>
